@@ -1,0 +1,377 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum DeclarationType {
+  COLIS
+  COMMERCIAL
+  VOYAGEUR
+}
+
+enum DeclarationStatus {
+  // VOYAGEUR flow:
+  //   SUBMITTED → PENDING_PAYMENT → PAID → CLOSED
+
+  // COLIS / COMMERCIAL flow:
+  //   SUBMITTED → AWAITING_PARCEL → RECEIVED → UNDER_EXAMINATION → PENDING_PAYMENT → PAID → CLOSED
+
+  SUBMITTED
+  AWAITING_PARCEL       // COLIS / COMMERCIAL only — parcel not yet received
+  RECEIVED              // COLIS / COMMERCIAL only — parcel received by agent
+  UNDER_EXAMINATION     // COLIS / COMMERCIAL only — agent analyzing
+  PENDING_PAYMENT       // all types — taxes calculated, awaiting payment
+  PAID                  // all types — payment confirmed
+  CLOSED                // all types — done
+}
+
+enum EntryChannel {
+  AIR
+  SEA
+  LAND
+  RAIL
+}
+
+
+enum ItemUsage {
+  PERSONAL
+  PROFESSIONAL
+  COMMERCIAL
+  ADMINISTRATIVE
+  NGO
+}
+
+enum TaxType {
+  SIM
+  CUSTOMS
+  ADMINISTRATIVE
+  AIRPORT
+  PORT
+  PENALTY
+  OTHER
+}
+
+enum CalculationMode {
+  FIXED
+  PERCENTAGE
+}
+
+enum DocumentType {
+  INVOICE
+  PASSPORT
+  NATIONAL_ID
+  COMMERCIAL_REGISTER
+  SPECIAL_AUTHORIZATION
+  OTHER
+}
+
+enum PaymentMethod {
+  MOBILE_MONEY
+  BANK_CARD
+  WIRE_TRANSFER
+  CASH
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum NotificationChannel {
+  SMS
+  EMAIL
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+model Permission {
+  id        String           @id @default(uuid())
+  name      String           @unique  // e.g. declarations:read, taxes:write, users:manage
+  createdAt DateTime         @default(now())
+
+  rolePermissions RolePermission[]
+}
+
+model Role {
+  id          String           @id @default(uuid())
+  name        String           @unique  // e.g. ADMIN, AGENT_CUSTOMS, AGENT_AIRPORT...
+  createdAt   DateTime         @default(now())
+
+  rolePermissions RolePermission[]
+  users           User[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  assignedAt   DateTime   @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id])
+  permission Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+}
+
+model User {
+  id           String        @id @default(uuid())
+  fullName     String
+  phone        String        @unique
+  email        String        @unique
+  passwordHash String
+  roleId       String
+  role         Role           @relation(fields: [roleId], references: [id])
+  channel      EntryChannel? // AIR, SEA, LAND — for agents only
+  status       UserStatus    @default(ACTIVE)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  examinedDeclarations Declaration[]   @relation("ExaminedBy")
+  addedTaxes           Tax[]
+  addedFees            Fee[]
+  eventHistory         EventHistory[]
+  parcelReceptions     ParcelReception[]
+}
+
+model Declaration {
+  id                  String            @id @default(uuid())
+  declarationNumber   String            @unique
+  type                DeclarationType
+  status              DeclarationStatus @default(SUBMITTED)
+
+  // Declarant info
+  declarantName       String
+  declarantPhone      String
+  declarantEmail      String?
+
+  // Goods info — COLIS / COMMERCIAL only
+  trackingNumber      String?
+  category            String?
+  contentDescription  String?
+  entryChannel        EntryChannel
+  countryOfOrigin     String
+  approximateWeight   Decimal?
+  declaredValue       Decimal?
+  currency            String            @default("USD")
+
+  // Examination
+  hasPriorDeclaration Boolean           @default(true)
+  examinedById        String?
+  examinedAt          DateTime?
+  examinedBy          User?             @relation("ExaminedBy", fields: [examinedById], references: [id])
+
+  // Computed totals (stored after examination)
+  totalTaxes          Decimal?
+  totalFees           Decimal?
+  totalPenalties      Decimal?
+  totalAmount         Decimal?
+
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  items            DeclarationItem[]  // VOYAGEUR only
+  documents        Document[]
+  taxes            Tax[]
+  fees             Fee[]
+  payment          Payment?
+  invoice          Invoice?
+  notifications    Notification[]
+  eventHistory     EventHistory[]
+  parcelReception  ParcelReception?
+}
+
+model DeclarationItem {
+  id            String      @id @default(uuid())
+  declarationId String
+  declaration   Declaration @relation(fields: [declarationId], references: [id])
+
+  category      String      // phone, laptop, tablet, router, watch, vehicle...
+  brand         String?
+  model         String?
+  imei          String?     // for SIM-capable devices
+  serialNumber  String?
+  quantity      Int         @default(1)
+  declaredValue Decimal
+  currency      String      @default("USD")
+  usage         ItemUsage
+
+  createdAt     DateTime    @default(now())
+}
+
+model ParcelReception {
+  id              String       @id @default(uuid())
+  trackingNumber  String
+
+  // Sender
+  senderName      String?
+  senderCity      String?
+  countryOfOrigin String       // sender's country
+
+  // Recipient (as indicated on the shipping label)
+  recipientName   String?
+  recipientCity   String?
+
+  // Parcel details
+  contentDescription String?
+  declaredValue   Decimal?
+  currency        String?
+  weight          Decimal?     // kg
+
+  // Entry & storage
+  entryChannel    EntryChannel
+  warehouse       String?      // storage location
+
+  // Agent notes & photos
+  notes           String?
+  photos          String[]
+
+  registeredById  String
+  registeredBy    User         @relation(fields: [registeredById], references: [id])
+
+  declarationId  String?     @unique
+  declaration    Declaration? @relation(fields: [declarationId], references: [id])
+
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+}
+
+model Document {
+  id            String       @id @default(uuid())
+  declarationId String
+  declaration   Declaration  @relation(fields: [declarationId], references: [id])
+  type          DocumentType
+  fileUrl       String
+  uploadedAt    DateTime     @default(now())
+}
+
+model TaxRule {
+  id              String          @id @default(uuid())
+  name            String
+  description     String?
+  taxType         TaxType
+  calculationMode CalculationMode
+  fixedAmount     Decimal?
+  rate            Decimal?
+  conditions      Json?
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+
+  taxes      Tax[]
+  categories TaxRuleCategory[]
+}
+
+model Tax {
+  id              String          @id @default(uuid())
+  declarationId   String
+  declaration     Declaration     @relation(fields: [declarationId], references: [id])
+  ruleId          String?
+  rule            TaxRule?        @relation(fields: [ruleId], references: [id])
+  name            String
+  taxType         TaxType
+  calculationMode CalculationMode
+  baseValue       Decimal?
+  rate            Decimal?
+  amount          Decimal
+  addedById       String
+  addedBy         User            @relation(fields: [addedById], references: [id])
+  createdAt       DateTime        @default(now())
+}
+
+model Fee {
+  id            String      @id @default(uuid())
+  declarationId String
+  declaration   Declaration @relation(fields: [declarationId], references: [id])
+  type          String
+  amount        Decimal
+  description   String?
+  addedById     String
+  addedBy       User        @relation(fields: [addedById], references: [id])
+  createdAt     DateTime    @default(now())
+}
+
+model Payment {
+  id             String        @id @default(uuid())
+  declarationId  String        @unique
+  declaration    Declaration   @relation(fields: [declarationId], references: [id])
+  amount         Decimal
+  method         PaymentMethod
+  status         PaymentStatus @default(PENDING)
+  transactionRef String?
+  paidAt         DateTime?
+  createdAt      DateTime      @default(now())
+}
+
+model Invoice {
+  id             String      @id @default(uuid())
+  declarationId  String      @unique
+  declaration    Declaration @relation(fields: [declarationId], references: [id])
+  invoiceNumber  String      @unique
+  taxesSnapshot  Json
+  feesSnapshot   Json
+  totalAmount    Decimal
+  generatedAt    DateTime    @default(now())
+}
+
+model Notification {
+  id            String              @id @default(uuid())
+  declarationId String
+  declaration   Declaration         @relation(fields: [declarationId], references: [id])
+  channel       NotificationChannel
+  recipient     String
+  message       String
+  status        NotificationStatus  @default(PENDING)
+  sentAt        DateTime?
+  createdAt     DateTime            @default(now())
+}
+
+model Category {
+  id        String   @id @default(uuid())
+  value     String   @unique  // slug lowercase, e.g. "téléphone"
+  label     String            // libellé affiché, e.g. "Téléphone / Smartphone"
+  group     String            // groupe, e.g. "Terminaux SIM"
+  hasImei   Boolean  @default(false)
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  taxRules  TaxRuleCategory[]
+}
+
+model TaxRuleCategory {
+  taxRuleId  String
+  categoryId String
+  taxRule    TaxRule  @relation(fields: [taxRuleId],  references: [id], onDelete: Cascade)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([taxRuleId, categoryId])
+}
+
+model EventHistory {
+  id            String      @id @default(uuid())
+  declarationId String
+  declaration   Declaration @relation(fields: [declarationId], references: [id])
+  event         String
+  description   String?
+  performedById String?
+  performedBy   User?       @relation(fields: [performedById], references: [id])
+  metadata      Json?
+  createdAt     DateTime    @default(now())
+}
